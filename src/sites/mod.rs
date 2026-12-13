@@ -1866,72 +1866,137 @@ pub struct Bluesky {
 }
 
 impl Bluesky {
-    fn handle_images(
-        &self,
-        url: &str,
-        did: &str,
-        record: &serde_json::Value,
-    ) -> Result<Option<Vec<PostInfo>>, Error> {
-        let posts = record["value"]["embed"]["images"]
-            .as_array()
-            .map(|images| {
-                images
-                    .iter()
-                    .filter_map(|image| {
-                        let blob_url = format!(
-                            "https://bsky.social/xrpc/com.atproto.sync.getBlob?did={did}&cid={}",
-                            image["image"]["ref"]["$link"].as_str()?
-                        );
+    const APPVIEW: &'static str = "https://public.api.bsky.app";
 
-                        tracing::trace!(blob_url, "got blob url");
+    async fn resolve_did(&self, repo: &str) -> Result<String, Error> {
+        if repo.starts_with("did:") {
+            return Ok(repo.to_string());
+        }
 
-                        Some(PostInfo {
-                            file_type: "jpg".to_string(),
-                            url: blob_url,
-                            thumb: None,
-                            source_link: Some(url.to_string()),
-                            site_name: self.name().into(),
-                            image_dimensions: None,
-                            ..Default::default()
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let resolve_url = url::Url::parse_with_params(
+            &format!("{}/xrpc/com.atproto.identity.resolveHandle", Self::APPVIEW),
+            &[("handle", repo)],
+        )
+        .map_err(|_err| Error::missing("URL for resolveHandle"))?;
 
-        Ok(Some(posts))
+        let resp: serde_json::Value = self
+            .client
+            .get(resolve_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        resp["did"]
+            .as_str()
+            .map(ToString::to_string)
+            .ok_or_else(|| Error::missing("did from resolveHandle"))
     }
 
-    fn handle_video(
+    async fn resolve_pds(&self, did: &str) -> Result<String, Error> {
+        let doc_url = if did.starts_with("did:plc:") {
+            format!("https://plc.directory/{did}")
+        } else if let Some(host) = did.strip_prefix("did:web:") {
+            format!("https://{host}/.well-known/did.json")
+        } else {
+            return Err(Error::missing("supported DID method"));
+        };
+
+        let doc: serde_json::Value = self
+            .client
+            .get(doc_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        doc["service"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|service| {
+                service["id"]
+                    .as_str()
+                    .is_some_and(|id| id.ends_with("#atproto_pds"))
+            })
+            .and_then(|service| service["serviceEndpoint"].as_str())
+            .map(|endpoint| endpoint.trim_end_matches('/').to_string())
+            .ok_or_else(|| Error::missing("PDS in DID document"))
+    }
+
+    fn handle_images(&self, url: &str, embed: &serde_json::Value) -> Vec<PostInfo> {
+        embed["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|image| self.handle_image(url, image))
+            .collect()
+    }
+
+    fn handle_image(&self, url: &str, image: &serde_json::Value) -> Option<PostInfo> {
+        let fullsize = image["fullsize"].as_str()?;
+        let base = fullsize.split_once('@').map_or(fullsize, |(base, _)| base);
+        let image_url = format!("{base}@jpeg");
+        tracing::trace!(image_url, "got image url");
+
+        Some(PostInfo {
+            file_type: "jpg".to_string(),
+            url: image_url,
+            thumb: None,
+            source_link: Some(url.to_string()),
+            site_name: self.name().into(),
+            image_dimensions: None,
+            ..Default::default()
+        })
+    }
+
+    fn handle_gallery(&self, url: &str, embed: &serde_json::Value) -> Vec<PostInfo> {
+        embed["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| match item["$type"].as_str() {
+                Some("app.bsky.embed.gallery#viewImage") => self.handle_image(url, item),
+                item_type => {
+                    tracing::debug!(?item_type, "skipping unknown gallery item");
+                    None
+                }
+            })
+            .collect()
+    }
+
+    async fn handle_video(
         &self,
         url: &str,
         did: &str,
-        record: &serde_json::Value,
-    ) -> Result<Option<Vec<PostInfo>>, Error> {
-        let video = record["value"]["embed"]["video"]
-            .as_object()
-            .and_then(|media| {
-                let cid = media["ref"]["$link"].as_str()?;
+        embed: &serde_json::Value,
+    ) -> Result<Vec<PostInfo>, Error> {
+        let Some(cid) = embed["cid"].as_str() else {
+            return Ok(vec![]);
+        };
 
-                let blob_url = format!(
-                    "https://bsky.social/xrpc/com.atproto.sync.getBlob?did={did}&cid={cid}"
-                );
-                let thumb_url = format!("https://video.bsky.app/watch/{did}/{cid}/thumbnail.jpg");
+        let pds = self.resolve_pds(did).await?;
+        let blob_url = url::Url::parse_with_params(
+            &format!("{pds}/xrpc/com.atproto.sync.getBlob"),
+            &[("did", did), ("cid", cid)],
+        )
+        .map_err(|_err| Error::missing("URL for getBlob"))?
+        .to_string();
+        tracing::trace!(blob_url, "got blob url");
 
-                tracing::trace!(blob_url, "got blob url");
-
-                Some(vec![PostInfo {
-                    file_type: "mp4".to_string(),
-                    url: blob_url,
-                    thumb: Some(thumb_url),
-                    source_link: Some(url.to_string()),
-                    site_name: self.name().into(),
-                    image_dimensions: None,
-                    ..Default::default()
-                }])
-            });
-
-        Ok(video)
+        Ok(vec![PostInfo {
+            file_type: "mp4".to_string(),
+            url: blob_url,
+            thumb: Some(format!(
+                "https://video.bsky.app/watch/{did}/{cid}/thumbnail.jpg"
+            )),
+            source_link: Some(url.to_string()),
+            site_name: self.name().into(),
+            image_dimensions: None,
+            ..Default::default()
+        }])
     }
 }
 
@@ -1973,40 +2038,42 @@ impl Site for Bluesky {
             return Ok(None);
         };
 
-        let record_url = url::Url::parse_with_params(
-            "https://bsky.social/xrpc/com.atproto.repo.getRecord",
-            &[
-                ("repo", &captures["repo"]),
-                ("collection", "app.bsky.feed.post"),
-                ("rkey", &captures["rkey"]),
-            ],
-        )
-        .map_err(|_err| Error::missing("URL for getRecord"))?;
+        let did = self.resolve_did(&captures["repo"]).await?;
+        let at_uri = format!("at://{did}/app.bsky.feed.post/{}", &captures["rkey"]);
 
-        let record: serde_json::Value = self
+        let posts_url = url::Url::parse_with_params(
+            &format!("{}/xrpc/app.bsky.feed.getPosts", Self::APPVIEW),
+            &[("uris", &at_uri)],
+        )
+        .map_err(|_err| Error::missing("URL for getPosts"))?;
+
+        let resp: serde_json::Value = self
             .client
-            .get(record_url)
+            .get(posts_url)
             .send()
             .await?
             .error_for_status()?
             .json()
             .await?;
 
-        if record["value"]["$type"].as_str() != Some("app.bsky.feed.post") {
-            tracing::debug!("url was not post");
-            return Ok(None);
-        }
-
-        let Some(did) = record["uri"].as_str().unwrap_or_default().split('/').nth(2) else {
-            tracing::warn!("could not get did from uri: {:?}", record["uri"].as_str());
+        let Some(post) = resp["posts"].get(0) else {
+            tracing::debug!("post not found");
             return Ok(None);
         };
 
-        match record["value"]["embed"]["$type"].as_str() {
-            Some("app.bsky.embed.images") => self.handle_images(url, did, &record),
-            Some("app.bsky.embed.video") => self.handle_video(url, did, &record),
-            _ => Ok(None),
-        }
+        let embed = match post["embed"]["$type"].as_str() {
+            Some("app.bsky.embed.recordWithMedia#view") => &post["embed"]["media"],
+            _ => &post["embed"],
+        };
+
+        let results = match embed["$type"].as_str() {
+            Some("app.bsky.embed.images#view") => self.handle_images(url, embed),
+            Some("app.bsky.embed.video#view") => self.handle_video(url, &did, embed).await?,
+            Some("app.bsky.embed.gallery#view") => self.handle_gallery(url, embed),
+            _ => return Ok(None),
+        };
+
+        Ok(Some(results))
     }
 }
 
