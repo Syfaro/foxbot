@@ -816,6 +816,7 @@ impl Twitter {
         let resp: FxTwitterResponse = self
             .client
             .get(format!("https://api.fxtwitter.com/status/{id}"))
+            .timeout(std::time::Duration::from_secs(10))
             .send()
             .await?
             .json()
