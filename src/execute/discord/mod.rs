@@ -694,7 +694,12 @@ where
 
     let mut sites = ctx.sites.lock().await;
 
-    'link: for link in links {
+    'link: for original_link in links {
+        let Some(link) = crate::utils::normalize_link(original_link) else {
+            continue;
+        };
+        let link = link.as_str();
+
         for site in sites.iter_mut() {
             if site.url_supported(link).await {
                 let start = std::time::Instant::now();
@@ -712,7 +717,7 @@ where
                         });
                     }
                     _ => {
-                        missing.push(*link);
+                        missing.push(*original_link);
                     }
                 }
 

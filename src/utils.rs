@@ -53,6 +53,19 @@ pub fn generate_id() -> String {
         .collect()
 }
 
+/// Turn a link into an absolute `http` or `https` URL.
+pub fn normalize_link(link: &str) -> Option<String> {
+    let url = match url::Url::parse(link) {
+        Ok(url) => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            url::Url::parse(&format!("https://{link}")).ok()?
+        }
+        Err(_) => return None,
+    };
+
+    matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
 /// Find the best photo as determined by the largest dimensions.
 pub fn find_best_photo(sizes: &[tgbotapi::PhotoSize]) -> Option<&tgbotapi::PhotoSize> {
     sizes.iter().max_by_key(|size| size.height * size.width)
@@ -416,7 +429,13 @@ where
 
     let mut redis = redis.clone();
 
-    'link: for link in links {
+    'link: for original_link in links {
+        let Some(link) = normalize_link(original_link) else {
+            tracing::debug!(original_link, "skipping link that is not an http url");
+            continue;
+        };
+        let link = link.as_str();
+
         match get_cached_images(link, sites, &mut redis).await {
             Ok(Some(cached_images)) => {
                 tracing::debug!("had cached images available");
@@ -460,7 +479,7 @@ where
                     }
                     _ => {
                         tracing::debug!(site = site.name(), "no images found");
-                        missing.push(link);
+                        missing.push(original_link);
 
                         MATCHED_SITE_NO_IMAGE_COUNT
                             .with_label_values(&[site.name()])

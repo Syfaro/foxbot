@@ -354,10 +354,12 @@ impl E621 {
     ];
 
     pub fn new(host: E621Host, login: String, api_key: String) -> Self {
+        let domain = regex::escape(host.host());
+
         Self {
-            show: regex::Regex::new(&format!(r"(?:https?://)?{}/(?:post/show/|posts/)(?P<id>\d+)(?:/(?P<tags>.+))?", host.host())).unwrap(),
-            data: regex::Regex::new(&format!(r"(?:https?://)?(?:static\d+\.{})/data/(?:(?P<modifier>sample|preview)/)?[0-9a-f]{{2}}/[0-9a-f]{{2}}/(?P<md5>[0-9a-f]{{32}})\.(?P<ext>.+)", host.host())).unwrap(),
-            pool: regex::Regex::new(&format!(r"(?:https?://)?{}/pools/(?P<id>\d+)(?:/(?P<tags>.+))?", host.host())).unwrap(),
+            show: regex::Regex::new(&format!(r"^(?:https?://)?(?:www\.)?{domain}/(?:post/show/|posts/)(?P<id>\d+)(?:/(?P<tags>.+))?")).unwrap(),
+            data: regex::Regex::new(&format!(r"^(?:https?://)?static\d+\.{domain}/data/(?:(?P<modifier>sample|preview)/)?[0-9a-f]{{2}}/[0-9a-f]{{2}}/(?P<md5>[0-9a-f]{{32}})\.(?P<ext>.+)")).unwrap(),
+            pool: regex::Regex::new(&format!(r"^(?:https?://)?(?:www\.)?{domain}/pools/(?P<id>\d+)(?:/(?P<tags>.+))?")).unwrap(),
 
             client: get_default_client(),
 
@@ -634,7 +636,7 @@ impl Twitter {
     ) -> Self {
         Self {
             matcher: regex::Regex::new(
-                r"(?:https?://)?(?:mobile\.)?(?:twitter|x).com/(?P<screen_name>\w+)(?:/status/(?P<id>\d+))?",
+                r"^(?:https?://)?(?:[\w-]+\.)?(?:twitter|x|fxtwitter|vxtwitter|fixupx|fixvx)\.com/(?P<screen_name>\w+)(?:/status/(?P<id>\d+))?",
             )
             .unwrap(),
             consumer,
@@ -1003,7 +1005,7 @@ impl FurAffinity {
             fapi: fuzzysearch::FuzzySearch::new(util_api),
             fa,
             matcher: regex::Regex::new(
-                r#"(?:https?://)?(?:(?:www\.)?furaffinity\.net/(?:view|full)/(?P<id>\d+)/?|(?:d\.furaffinity\.net|d\.facdn\.net)/art/\w+/(?P<file_id>\d+)/(?P<file_name>\S+))"#,
+                r#"^(?:https?://)?(?:(?:[\w-]+\.)?furaffinity\.net/(?:view|full)/(?P<id>\d+)/?|(?:d\.furaffinity\.net|d\.facdn\.net)/art/\w+/(?P<file_id>\d+)/(?P<file_name>\S+))"#,
             )
             .unwrap(),
         }
@@ -1272,7 +1274,7 @@ impl Default for Mastodon {
         Self {
             instance_cache: RwLock::new(HashMap::new()),
             matcher: regex::Regex::new(
-                r#"(?P<host>https?://(?:\S+))/(?:notice|users/\w+/statuses|@\w+)/(?P<id>\d+)"#,
+                r#"^(?P<host>https?://[^/\s]+)/(?:notice|users/\w+/statuses|@\w+)/(?P<id>\d+)"#,
             )
             .unwrap(),
             client: get_default_client(),
@@ -1415,7 +1417,10 @@ impl Weasyl {
         Self {
             api_key,
             client: get_default_client(),
-            matcher: regex::Regex::new(r#"https?://www\.weasyl\.com/(?:(?:(?:~|%7)(?:\w+)/submissions|submission)|view)/(?P<id>\d+)(?:/\S+)?"#).unwrap(),
+            matcher: regex::Regex::new(
+                r#"^https?://(?:www\.)?weasyl\.com/(?:(?:(?:~|%7)(?:\w+)/submissions|submission)|view)/(?P<id>\d+)(?:/\S+)?"#,
+            )
+            .unwrap(),
         }
     }
 }
@@ -1636,7 +1641,8 @@ impl Inkbunny {
     pub fn new(username: String, password: String) -> Self {
         Self {
             client: get_default_client(),
-            matcher: regex::Regex::new(r#"https?://inkbunny.net/s/(?P<id>\d+)"#).unwrap(),
+            matcher: regex::Regex::new(r#"^https?://(?:www\.)?inkbunny\.net/s/(?P<id>\d+)"#)
+                .unwrap(),
 
             username,
             password,
@@ -1778,8 +1784,10 @@ impl Default for DeviantArt {
     fn default() -> Self {
         Self {
             client: get_default_client(),
-            matcher: regex::Regex::new(r#"(?:(?:deviantart\.com/(?:.+/)?art/.+-|fav\.me/)(?P<id>\d+)|sta\.sh/(?P<code>\w+))"#)
-                .unwrap(),
+            matcher: regex::Regex::new(
+                r#"^(?:https?://)?(?:(?:(?:[\w-]+\.)?deviantart\.com/(?:.+/)?art/.+-|(?:www\.)?fav\.me/)(?P<id>\d+)|(?:www\.)?sta\.sh/(?P<code>\w+))"#,
+            )
+            .unwrap(),
         }
     }
 }
@@ -2005,7 +2013,7 @@ impl Default for Bluesky {
         Self {
             client: get_default_client(),
             matcher: regex::Regex::new(
-                r#"(?:https?://)?bsky.app/profile/(?P<repo>\S+)/post/(?P<rkey>\S+)"#,
+                r#"^(?:https?://)?bsky\.app/profile/(?P<repo>[^/\s]+)/post/(?P<rkey>[^/?#\s]+)"#,
             )
             .unwrap(),
         }
@@ -2085,7 +2093,10 @@ pub struct Tumblr {
 
 impl Tumblr {
     pub fn new(api_key: String) -> Self {
-        let matcher = regex::Regex::new(r"(?i)(?:https?://)?(?:(?P<blog>[a-z0-9-]{1,32}\.tumblr\.com)/post|www\.tumblr\.com/(?P<username>[a-z0-9-]{1,32}))/(?P<id>\d+)").unwrap();
+        let matcher = regex::Regex::new(
+            r"(?i)^(?:https?://)?(?:(?P<blog>[a-z0-9-]{1,32}\.tumblr\.com)/post|www\.tumblr\.com/(?P<username>[a-z0-9-]{1,32}))/(?P<id>\d+)",
+        )
+        .unwrap();
 
         Self {
             client: get_default_client(),
