@@ -303,27 +303,32 @@ pub struct E621 {
 }
 
 #[derive(Debug, Deserialize)]
-struct E621PostFile {
+struct E621PostMeta {
     ext: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct E621PostOriginal {
     url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct E621PostPreview {
-    url: Option<String>,
+    jpg: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct E621PostFiles {
+    meta: E621PostMeta,
+    original: E621PostOriginal,
+    preview: E621PostPreview,
 }
 
 #[derive(Debug, Deserialize)]
 struct E621Post {
     id: i32,
-    file: E621PostFile,
-    preview: E621PostPreview,
+    files: E621PostFiles,
     tags: HashMap<String, Vec<String>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct E621Resp {
-    post: Option<E621Post>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,25 +366,26 @@ impl E621 {
         }
     }
 
-    fn get_urls(resp: E621Resp) -> Option<E621Data> {
-        match resp {
-            E621Resp {
-                post:
-                    Some(E621Post {
-                        id,
-                        file:
-                            E621PostFile {
+    fn get_urls(post: E621Post) -> Option<E621Data> {
+        match post {
+            E621Post {
+                id,
+                files:
+                    E621PostFiles {
+                        meta:
+                            E621PostMeta {
                                 ext: Some(file_ext),
+                            },
+                        original:
+                            E621PostOriginal {
                                 url: Some(file_url),
-                                ..
                             },
                         preview:
                             E621PostPreview {
-                                url: Some(preview_url),
+                                jpg: Some(preview_url),
                             },
-                        tags,
-                        ..
-                    }),
+                    },
+                tags,
             } => Some(E621Data {
                 id,
                 file_url,
@@ -415,8 +421,12 @@ impl E621 {
         for post_id in resp.post_ids.iter().rev().take(10).rev() {
             tracing::trace!(post_id, "Loading e621 post as part of pool");
 
-            let url = format!("https://{}/posts/{}.json", self.site.host(), post_id);
-            let resp: E621Resp = self.load(&url).await?;
+            let url = format!(
+                "https://{}/posts/{}.json?mode=extended",
+                self.site.host(),
+                post_id
+            );
+            let resp: E621Post = self.load(&url).await?;
 
             let E621Data {
                 id,
@@ -517,17 +527,25 @@ impl Site for E621 {
             let captures = self.show.captures(url).unwrap();
             let id = &captures["id"];
 
-            format!("https://{}/posts/{}.json", self.site.host(), id)
+            format!(
+                "https://{}/posts/{}.json?mode=extended",
+                self.site.host(),
+                id
+            )
         } else if self.data.is_match(url) {
             let captures = self.data.captures(url).unwrap();
             let md5 = &captures["md5"];
 
-            format!("https://{}/posts.json?md5={}", self.site.host(), md5)
+            format!(
+                "https://{}/posts.json?md5={}&mode=extended",
+                self.site.host(),
+                md5
+            )
         } else {
             return self.get_pool(url).await;
         };
 
-        let resp: E621Resp = self.load(&endpoint).await?;
+        let resp: E621Post = self.load(&endpoint).await?;
 
         let E621Data {
             id,
